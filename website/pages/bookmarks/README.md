@@ -37,6 +37,13 @@ A simple agents orchestration. Excellent staring point when coding with multiple
 
 [Color Palette](https://coolors.co/)
 
+## Images
+[Unsplash - Free Images](https://unsplash.com)
+
+[Shutter Stock - Free Images](https://www.shutterstock.com/explore/royalty-free-images)
+
+[Pexels - Royalty Free Images](https://www.pexels.com/royalty-free-images)
+
 ## UI
 
 [daisyUI](https://daisyui.com/) - Tailwind CSS plugin. It provides useful component classes to help you write less code and build faster.

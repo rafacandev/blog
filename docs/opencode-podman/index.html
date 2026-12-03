@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Sandboxing OpenCode with rootless Podman</title>
+  <link rel="stylesheet" href="/blog/styles.css">
+  <link rel="stylesheet" href="/blog/pico.classless.orange.min.css">
+</head>
+
+<body>
+  <header>
+    <nav>
+      <a href="/blog/">Home</a>
+      <div>
+        <div style="font-family: monospace; font-size: small; color:darkorange; position: relative; cursor:default;">
+          <div>┌──────────── Rafael Santos ─────────────┐</div>
+          <div>│​<span style="color: darkslategray;">1:</span>                                      │</div>
+          <div>│<span style="color: darkslategray;">2:</span>   myArr                              │</div>
+          <div>│<span style="color: darkslategray;">3:</span>    .sort(priority)                   │</div>
+          <div>│<span style="color: darkslategray;">4:</span>    .groupBy(topic)                   │</div>
+          <div>│<span style="color: darkslategray;">5:</span>                                      │</div>
+          <div>└─
+            <span style="background-color: darkorange; color: black;"> branch:master </span>
+            ───
+            <span style="background-color: darkslateblue; color: darkorange;"> status:coding </span>
+            ─┘
+          </div>
+          <img src="/blog/avatar.gif" style="width: 80px; position: absolute; bottom: .5rem; left: 59%; z-index: -1;" />
+        </div>
+      </div>
+      <a href="https://github.com/rafacandev/blog">GitHub</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Sandboxing OpenCode with rootless Podman</h1>
+<p>I wanted to run <a href="https://opencode.ai">OpenCode</a> in a <strong>one-shot, disposable container</strong>, while keeping my real machine out of reach. The agent gets full shell freedom <em>inside</em> the sandbox; outside, it should see only a persistent OpenCode home volume and the current project directory.</p>
+<p>This is a recipe for my setup, not a claim of perfect security.</p>
+<hr>
+<h2>Goals</h2>
+<p>What I am trying to achieve:</p>
+<ul>
+<li>
+<p><strong>Run OpenCode in a disposable rootless Podman container.</strong></p>
+<ul>
+<li><code>podman run --rm -it ...</code></li>
+<li>no SSH, no <code>opencode serve</code>, no <code>opencode pair</code>, no Compose</li>
+<li>container exits when OpenCode exits; no container state is kept</li>
+</ul>
+</li>
+<li>
+<p><strong>Use rootless Podman.</strong></p>
+<ul>
+<li><code>--userns keep-id</code></li>
+<li><code>--user 1000:1000</code></li>
+<li><code>HOME=/home/sandbox</code></li>
+<li>avoid root-owned files on the host</li>
+</ul>
+</li>
+<li>
+<p><strong>Keep OpenCode state in one persistent named volume.</strong></p>
+<ul>
+<li>volume name: <code>opencode-home</code></li>
+<li>mounted at <code>/home/sandbox</code></li>
+<li>persists config, credentials, DB, sessions, caches, logs, repos, and <code>nvm</code> state</li>
+<li><code>podman run --rm</code> removes the container, not the named volume</li>
+</ul>
+</li>
+<li>
+<p><strong>Mount only the current project.</strong></p>
+<ul>
+<li><code>$PWD</code> → <code>/work</code></li>
+<li>OpenCode starts at <code>/work</code></li>
+<li>no <code>$HOME</code>, <code>~/.ssh</code>, <code>~/.aws</code>, <code>/</code>, or other projects</li>
+<li>no Podman/Docker socket</li>
+<li>no extra secret mounts</li>
+</ul>
+</li>
+<li>
+<p><strong>Let the agent work freely inside the sandbox.</strong></p>
+<ul>
+<li>OpenCode can run shell commands</li>
+<li>full outbound network remains enabled for the model API, package downloads, etc.</li>
+<li>hardened container flags reduce blast radius</li>
+</ul>
+</li>
+<li>
+<p><strong>Preinstall <code>nvm</code>.</strong></p>
+<ul>
+<li>pinned <code>nvm</code> version</li>
+<li><code>nvm</code> itself is installed in the image at <code>/opt/nvm</code></li>
+<li>Node versions are installed into <code>/home/sandbox/.nvm</code>, which persists in <code>opencode-home</code></li>
+<li>Node source-build toolchain is installed</li>
+</ul>
+</li>
+<li>
+<p><strong>Store model credentials inside OpenCode, not in env vars.</strong></p>
+<ul>
+<li>first run <code>/connect</code> inside the container</li>
+<li>no <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, etc. env vars</li>
+<li>verify with <code>opencode auth list</code></li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2>Trade-offs and what this does NOT protect against</h2>
+<p>This is <strong>container containment</strong>, not a full VM boundary. Please read this before copying it.</p>
+<h3>1. API key exfiltration is still possible</h3>
+<p>OpenCode needs a provider key. Inside this design, the key is stored in the persistent <code>opencode-home</code> volume, not passed as an env var. But <strong>the agent can read its own credentials</strong> and, if network egress is allowed, potentially exfiltrate them.</p>
+<p>Examples:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">cat </span><span style="color: #9DB1C5">~/.local/share/opencode/opencode.db</span></span>
+<span class="line"><span style="color: #B392F0">printenv</span></span>
+<span class="line"><span style="color: #B392F0">curl </span><span style="color: #9DB1C5">-X</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">POST</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">https://example.invalid</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">-d</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">@some-file</span></span>
+<span class="line"></span></code></pre>
+<p>OpenCode's exact credential storage may change; <code>opencode auth list</code> confirms storage, but don't assume a stable <code>auth.json</code> filename.</p>
+<p>Mitigations:</p>
+<ul>
+<li>use a <strong>dedicated provider key</strong>, not your main personal key</li>
+<li>set <strong>low spend limits</strong></li>
+<li>don't store extra secrets in the project or home volume</li>
+<li>use proxy-based credential injection if your threat model requires it</li>
+<li>consider <code>nono</code>, <code>inoio/agents-sandbox</code>, Cloudflare-style sandboxes, or a VM if you don't want real credentials inside the sandbox at all</li>
+</ul>
+<h3>2. Persistent volume poisoning is possible</h3>
+<p>The agent has write access to <code>/home/sandbox</code>. A prompt injection or compromised session could modify:</p>
+<ul>
+<li>OpenCode config</li>
+<li>plugins</li>
+<li>MCP server config</li>
+<li>auth/token state</li>
+<li><code>~/.nvm</code></li>
+<li>shell files in home</li>
+<li>OpenCode DB/session state</li>
+<li><code>nvm</code> caches or aliases</li>
+</ul>
+<p>Because <code>opencode-home</code> persists, <strong>damage can persist across <code>--rm</code> runs</strong>.</p>
+<p>Mitigations:</p>
+<ul>
+<li>inspect <code>opencode.jsonc</code>, plugins, MCP servers, <code>.nvmrc</code>, and auth state</li>
+<li>avoid running untrusted projects in the sensitive persistent volume</li>
+<li>reset with <code>podman volume rm opencode-home</code></li>
+<li>split auth/config and cache/state into separate volumes if needed</li>
+<li>consider a fresh volume per project</li>
+</ul>
+<h3>3. No native OpenCode OS sandbox</h3>
+<p>OpenCode itself has <code>permissions</code>, but those are <strong>approval rules</strong>, not kernel-enforced sandboxing. A <code>shell</code> allow rule doesn't make an arbitrary command safe. This container is the boundary.</p>
+<h3>4. Rootless container is not a VM</h3>
+<p>It shares the host kernel. A kernel exploit or Podman bug could break isolation. Rootless mode reduces the impact; it doesn't eliminate it.</p>
+<h3>5. Limited system package installation</h3>
+<p>Inside the hardened runtime:</p>
+<ul>
+<li>agent runs as <code>1000:1000</code></li>
+<li><code>no-new-privileges</code></li>
+<li><code>--cap-drop=ALL</code></li>
+<li><code>--read-only</code></li>
+<li>nonroot home + project + tmpfs</li>
+</ul>
+<p>The agent <strong>can't <code>apk add</code> system packages at runtime</strong>, can't <code>sudo</code>, and can't write <code>/etc</code>. It <strong>can</strong> install <code>nvm</code>-managed Node versions in writable <code>/home/sandbox/.nvm</code>. For Java/system packages, rebuild the image.</p>
+<h3>6. <code>nvm</code> is not a system package manager</h3>
+<p><code>nvm</code> solves <strong>Node version selection</strong>. It doesn't solve npm supply-chain risk, system package installs, or Java packaging. Keep npm auth out of <code>.npmrc</code>, <code>.nvmrc</code>, logs, and the sandbox home.</p>
+<h3>7. Network is not restricted</h3>
+<p>I intentionally left full outbound network for model calls and package downloads. Exfiltration is possible. Egress filtering or proxying would be a separate design.</p>
+<h3>8. Only the project is host-protected, not project secrets</h3>
+<p><code>$PWD</code> is mounted read-write. Agent can read/write project files. If the project contains <code>.env</code>, <code>.npmrc</code>, <code>.git</code> credentials, keys, or secrets, those are exposed inside. Keep secrets out of the mounted directory.</p>
+<h3>9. Persistent home volume is sensitive</h3>
+<p><code>opencode-home</code> contains OpenCode auth, DB, logs, sessions, caches, <code>nvm</code>, and possibly project-derived data. Treat it like a secrets directory. Don't back it up casually or share it.</p>
+<h3>10. Alpine/musl + nvm caveat</h3>
+<p>Official <code>ghcr.io/anomalyco/opencode:2.4.2</code> is <strong>Alpine + musl</strong>, minimal. <code>nvm</code> works on Alpine, but prebuilt Node support for <code>linux-x64-musl</code> varies. <code>nvm</code> may fall back to building Node from source; the image includes a basic toolchain. For smoother <code>nvm</code>, Ubuntu + glibc is often easier.</p>
+<hr>
+<h2>Versions used</h2>
+<ul>
+<li>Host at time of writing: <strong>Linux Mint 22.1</strong></li>
+<li><strong>Podman 4.9.3</strong>, rootless verified with <code>podman info --format '{{.Host.Security.Rootless}}'</code> → <code>true</code></li>
+<li>OpenCode image: <code>ghcr.io/anomalyco/opencode:2.4.2</code></li>
+<li>OpenCode version: <strong>v2.4.2</strong></li>
+<li>Official image base observed: <strong>Alpine Linux 3.24.4</strong></li>
+<li>OpenCode already installed at <code>/usr/local/bin/opencode</code>; <code>opencode2 -&gt; opencode</code> symlink exists</li>
+<li><code>nvm</code>: <strong>v0.41.0</strong>, preinstalled at <code>/opt/nvm</code></li>
+<li>User: <code>sandbox</code>, uid/gid <code>1000</code></li>
+<li><code>HOME=/home/sandbox</code></li>
+<li>Workdir: <code>/work</code></li>
+<li>Image tag built locally: <code>opencode-sandbox:local</code></li>
+</ul>
+<p>Check yours:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">--version</span></span>
+<span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">info</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">--format</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&#39;{{.Host.Security.Rootless}}&#39;</span></span>
+<span class="line"><span style="color: #B392F0">opencode </span><span style="color: #9DB1C5">--version</span></span>
+<span class="line"></span></code></pre>
+<hr>
+<h2>Prerequisites</h2>
+<p>Rootless Podman on Linux. The Mint/Ubuntu package names at time of writing:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">sudo </span><span style="color: #9DB1C5">apt</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">install</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">podman</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">uidmap</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">slirp4netns</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">fuse-overlayfs</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">dbus-user-session</span></span>
+<span class="line"></span></code></pre>
+<p>Then verify:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">info</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">--format</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&#39;{{.Host.Security.Rootless}}&#39;</span><span style="color: #B392F0">   </span><span style="color: #6B737C"># expect true</span></span>
+<span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">ls</span></span>
+<span class="line"></span></code></pre>
+<p>Optional for rootless user services outside this one-shot recipe:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">sudo </span><span style="color: #9DB1C5">loginctl</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">enable-linger</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">moon</span></span>
+<span class="line"></span></code></pre>
+<p><code>loginctl enable-linger</code> keeps your user systemd session alive after logout. It is <strong>not required</strong> for this one-shot <code>podman run --rm -it</code> setup. It is relevant if you later run persistent containers or <code>systemd --user</code> services.</p>
+<hr>
+<h2>Files</h2>
+<p>Create:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #b392f0">opencode-sandbox/</span></span>
+<span class="line"><span style="color: #b392f0">├── Containerfile</span></span>
+<span class="line"><span style="color: #b392f0">├── bash_env</span></span>
+<span class="line"><span style="color: #b392f0">├── build.sh</span></span>
+<span class="line"><span style="color: #b392f0">└── opencode-sandbox</span></span>
+<span class="line"><span style="color: #b392f0"></span></span></code></pre>
+<h3><code>opencode-sandbox/Containerfile</code></h3>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #6B737C"># Containerfile for a one-shot rootless Podman sandbox.</span></span>
+<span class="line"><span style="color: #6B737C"># Base image already contains /usr/local/bin/opencode (and opencode2 symlink).</span></span>
+<span class="line"><span style="color: #F97583">FROM</span><span style="color: #B392F0"> ghcr.io/anomalyco/opencode:2.4.2</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #F97583">USER</span><span style="color: #B392F0"> root</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #6B737C"># Official image is minimal Alpine + sh.</span></span>
+<span class="line"><span style="color: #6B737C"># Add bash, download tools, git, CA certs, and Node-build toolchain for nvm.</span></span>
+<span class="line"><span style="color: #F97583">RUN</span><span style="color: #B392F0"> apk add --no-cache \</span></span>
+<span class="line"><span style="color: #B392F0">      bash \</span></span>
+<span class="line"><span style="color: #B392F0">      ca-certificates \</span></span>
+<span class="line"><span style="color: #B392F0">      curl \</span></span>
+<span class="line"><span style="color: #B392F0">      wget \</span></span>
+<span class="line"><span style="color: #B392F0">      git \</span></span>
+<span class="line"><span style="color: #B392F0">      coreutils \</span></span>
+<span class="line"><span style="color: #B392F0">      tar \</span></span>
+<span class="line"><span style="color: #B392F0">      gzip \</span></span>
+<span class="line"><span style="color: #B392F0">      xz \</span></span>
+<span class="line"><span style="color: #B392F0">      unzip \</span></span>
+<span class="line"><span style="color: #B392F0">      grep \</span></span>
+<span class="line"><span style="color: #B392F0">      sed \</span></span>
+<span class="line"><span style="color: #B392F0">      util-linux \</span></span>
+<span class="line"><span style="color: #B392F0">      findutils \</span></span>
+<span class="line"><span style="color: #B392F0">      binutils \</span></span>
+<span class="line"><span style="color: #B392F0">      build-base \</span></span>
+<span class="line"><span style="color: #B392F0">      python3 \</span></span>
+<span class="line"><span style="color: #B392F0">      openssl-dev \</span></span>
+<span class="line"><span style="color: #B392F0">      linux-headers \</span></span>
+<span class="line"><span style="color: #B392F0">      libstdc++ \</span></span>
+<span class="line"><span style="color: #B392F0">      libgcc \</span></span>
+<span class="line"><span style="color: #B392F0">      ncurses \</span></span>
+<span class="line"><span style="color: #B392F0">    &amp;&amp; mkdir -p /work /home/sandbox /opt/nvm /etc/opencode-sandbox \</span></span>
+<span class="line"><span style="color: #B392F0">    &amp;&amp; adduser -D -u 1000 -h /home/sandbox sandbox \</span></span>
+<span class="line"><span style="color: #B392F0">    &amp;&amp; chown -R 1000:1000 /work /home/sandbox</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #6B737C"># Use bash for noninteractive agent shell commands.</span></span>
+<span class="line"><span style="color: #F97583">SHELL</span><span style="color: #B392F0"> [</span><span style="color: #FFAB70">&quot;/bin/bash&quot;</span><span style="color: #B392F0">, </span><span style="color: #FFAB70">&quot;-o&quot;</span><span style="color: #B392F0">, </span><span style="color: #FFAB70">&quot;pipefail&quot;</span><span style="color: #B392F0">, </span><span style="color: #FFAB70">&quot;-c&quot;</span><span style="color: #B392F0">]</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #6B737C"># Pinned nvm version. nvm itself is installed in image; runtime versions go in $NVM_DIR.</span></span>
+<span class="line"><span style="color: #F97583">ARG</span><span style="color: #B392F0"> NVM_VERSION=v0.41.0</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #F97583">RUN</span><span style="color: #B392F0"> curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh \</span></span>
+<span class="line"><span style="color: #B392F0">      | NVM_DIR=/opt/nvm PROFILE=/dev/null bash \</span></span>
+<span class="line"><span style="color: #B392F0">    &amp;&amp; chmod -R a+rX /opt/nvm \</span></span>
+<span class="line"><span style="color: #B392F0">    &amp;&amp; /bin/bash -c </span><span style="color: #FFAB70">&#39;NVM_DIR=/opt/nvm; . /opt/nvm/nvm.sh; nvm --version&#39;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #F97583">COPY</span><span style="color: #B392F0"> bash_env /etc/opencode-sandbox/bash_env</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #F97583">ENV</span><span style="color: #B392F0"> HOME=/home/sandbox \</span></span>
+<span class="line"><span style="color: #B392F0">    XDG_CONFIG_HOME=/home/sandbox/.config \</span></span>
+<span class="line"><span style="color: #B392F0">    XDG_DATA_HOME=/home/sandbox/.local/share \</span></span>
+<span class="line"><span style="color: #B392F0">    XDG_STATE_HOME=/home/sandbox/.local/state \</span></span>
+<span class="line"><span style="color: #B392F0">    XDG_CACHE_HOME=/home/sandbox/.cache \</span></span>
+<span class="line"><span style="color: #B392F0">    NVM_DIR=/home/sandbox/.nvm \</span></span>
+<span class="line"><span style="color: #B392F0">    NVM_SOURCE=/opt/nvm \</span></span>
+<span class="line"><span style="color: #B392F0">    SHELL=/bin/bash \</span></span>
+<span class="line"><span style="color: #B392F0">    BASH_ENV=/etc/opencode-sandbox/bash_env \</span></span>
+<span class="line"><span style="color: #B392F0">    NPM_CONFIG_UPDATE_NOTIFIER=false</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #F97583">RUN</span><span style="color: #B392F0"> mkdir -p /home/sandbox/.nvm \</span></span>
+<span class="line"><span style="color: #B392F0">    &amp;&amp; chown -R 1000:1000 /home/sandbox \</span></span>
+<span class="line"><span style="color: #B392F0">    &amp;&amp; chmod 0644 /etc/opencode-sandbox/bash_env</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #F97583">USER</span><span style="color: #B392F0"> 1000:1000</span></span>
+<span class="line"><span style="color: #F97583">WORKDIR</span><span style="color: #B392F0"> /work</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #6B737C"># Official image already has ENTRYPOINT [&quot;opencode&quot;].</span></span>
+<span class="line"><span style="color: #F97583">ENTRYPOINT</span><span style="color: #B392F0"> [</span><span style="color: #FFAB70">&quot;opencode&quot;</span><span style="color: #B392F0">]</span></span>
+<span class="line"></span></code></pre>
+<h3><code>opencode-sandbox/bash_env</code></h3>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #6B737C"># shellcheck shell=sh</span></span>
+<span class="line"><span style="color: #6B737C"># Sourced by noninteractive bash via BASH_ENV.</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #F97583">export</span><span style="color: #B392F0"> NVM_DIR</span><span style="color: #F97583">=</span><span style="color: #FFAB70">&quot;${NVM_DIR</span><span style="color: #F97583">:-</span><span style="color: #FFAB70">$HOME</span><span style="color: #F97583">/</span><span style="color: #FFAB70">.nvm}&quot;</span></span>
+<span class="line"><span style="color: #F97583">export</span><span style="color: #B392F0"> NVM_SOURCE</span><span style="color: #F97583">=</span><span style="color: #FFAB70">&quot;${NVM_SOURCE</span><span style="color: #F97583">:-/</span><span style="color: #FFAB70">opt</span><span style="color: #F97583">/</span><span style="color: #FFAB70">nvm}&quot;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #6B737C"># nvm-sh is preinstalled in the image at /opt/nvm.</span></span>
+<span class="line"><span style="color: #F97583">if</span><span style="color: #B392F0"> [ </span><span style="color: #F97583">-s</span><span style="color: #B392F0"> /opt/nvm/nvm.sh ]; </span><span style="color: #F97583">then</span></span>
+<span class="line"><span style="color: #B392F0">    . </span><span style="color: #9DB1C5">/opt/nvm/nvm.sh</span></span>
+<span class="line"><span style="color: #F97583">fi</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #6B737C"># If an agent installed its own nvm copy in the persistent home, source that too.</span></span>
+<span class="line"><span style="color: #F97583">if</span><span style="color: #B392F0"> [ </span><span style="color: #F97583">-s</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;$NVM_DIR/nvm.sh&quot;</span><span style="color: #B392F0"> ]; </span><span style="color: #F97583">then</span></span>
+<span class="line"><span style="color: #B392F0">    . </span><span style="color: #FFAB70">&quot;$NVM_DIR/nvm.sh&quot;</span></span>
+<span class="line"><span style="color: #F97583">fi</span></span>
+<span class="line"></span></code></pre>
+<h3><code>opencode-sandbox/opencode-sandbox</code></h3>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #6B737C">#!/usr/bin/env bash</span></span>
+<span class="line"><span style="color: #B392F0">set </span><span style="color: #9DB1C5">-euo</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">pipefail</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">IMAGE</span><span style="color: #F97583">=</span><span style="color: #FFAB70">&quot;${OPENCODE_SANDBOX_IMAGE</span><span style="color: #F97583">:-</span><span style="color: #FFAB70">opencode-sandbox</span><span style="color: #F97583">:</span><span style="color: #FFAB70">local}&quot;</span></span>
+<span class="line"><span style="color: #B392F0">VOLUME</span><span style="color: #F97583">=</span><span style="color: #FFAB70">&quot;${OPENCODE_SANDBOX_VOLUME</span><span style="color: #F97583">:-</span><span style="color: #FFAB70">opencode-home}&quot;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #F97583">if</span><span style="color: #B392F0"> </span><span style="color: #F97583">!</span><span style="color: #B392F0"> command </span><span style="color: #9DB1C5">-v</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">podman</span><span style="color: #B392F0"> </span><span style="color: #F97583">&gt;</span><span style="color: #9DB1C5">/dev/null</span><span style="color: #B392F0"> </span><span style="color: #F97583">2&gt;&amp;1</span><span style="color: #B392F0">; </span><span style="color: #F97583">then</span></span>
+<span class="line"><span style="color: #B392F0">    echo </span><span style="color: #FFAB70">&quot;error: podman is required&quot;</span><span style="color: #B392F0"> </span><span style="color: #F97583">&gt;&amp;2</span></span>
+<span class="line"><span style="color: #B392F0">    exit </span><span style="color: #F8F8F8">1</span></span>
+<span class="line"><span style="color: #F97583">fi</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">PROJECT</span><span style="color: #F97583">=</span><span style="color: #FFAB70">&quot;${1</span><span style="color: #F97583">:-</span><span style="color: #FFAB70">$PWD}&quot;</span></span>
+<span class="line"><span style="color: #F97583">if</span><span style="color: #B392F0"> [ </span><span style="color: #FFAB70">&quot;$#&quot;</span><span style="color: #B392F0"> </span><span style="color: #F97583">-gt</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">0</span><span style="color: #B392F0"> ]; </span><span style="color: #F97583">then</span></span>
+<span class="line"><span style="color: #B392F0">    shift</span></span>
+<span class="line"><span style="color: #F97583">fi</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #6B737C"># Allow: opencode-sandbox /path/to/project -- --opencode-flag</span></span>
+<span class="line"><span style="color: #F97583">if</span><span style="color: #B392F0"> [ </span><span style="color: #FFAB70">&quot;${1</span><span style="color: #F97583">:-</span><span style="color: #FFAB70">}&quot;</span><span style="color: #B392F0"> </span><span style="color: #F97583">=</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;--&quot;</span><span style="color: #B392F0"> ]; </span><span style="color: #F97583">then</span></span>
+<span class="line"><span style="color: #B392F0">    shift</span></span>
+<span class="line"><span style="color: #F97583">fi</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #F97583">if</span><span style="color: #B392F0"> [ </span><span style="color: #F97583">!</span><span style="color: #B392F0"> </span><span style="color: #F97583">-d</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;$PROJECT&quot;</span><span style="color: #B392F0"> ]; </span><span style="color: #F97583">then</span></span>
+<span class="line"><span style="color: #B392F0">    echo </span><span style="color: #FFAB70">&quot;error: project directory does not exist: $PROJECT&quot;</span><span style="color: #B392F0"> </span><span style="color: #F97583">&gt;&amp;2</span></span>
+<span class="line"><span style="color: #B392F0">    exit </span><span style="color: #F8F8F8">1</span></span>
+<span class="line"><span style="color: #F97583">fi</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">PROJECT</span><span style="color: #F97583">=</span><span style="color: #FFAB70">&quot;$(</span><span style="color: #B392F0">realpath</span><span style="color: #FFAB70"> &quot;$PROJECT&quot;)&quot;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #6B737C"># Don&#39;t fail if the named volume already exists.</span></span>
+<span class="line"><span style="color: #F97583">if</span><span style="color: #B392F0"> </span><span style="color: #F97583">!</span><span style="color: #B392F0"> podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">inspect</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;$VOLUME&quot;</span><span style="color: #B392F0"> </span><span style="color: #F97583">&gt;</span><span style="color: #9DB1C5">/dev/null</span><span style="color: #B392F0"> </span><span style="color: #F97583">2&gt;&amp;1</span><span style="color: #B392F0">; </span><span style="color: #F97583">then</span></span>
+<span class="line"><span style="color: #B392F0">    podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">create</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;$VOLUME&quot;</span><span style="color: #B392F0"> </span><span style="color: #F97583">&gt;</span><span style="color: #9DB1C5">/dev/null</span></span>
+<span class="line"><span style="color: #F97583">fi</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">exec </span><span style="color: #9DB1C5">podman</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">run</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">--rm</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">-it</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">--name</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;opencode-sandbox-$&quot;</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">--userns</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">keep-id</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">--user</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">1000</span><span style="color: #9DB1C5">:1000</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">--cap-drop=ALL</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">--security-opt</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">no-new-privileges:</span><span style="color: #79B8FF">true</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">--read-only</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">--tmpfs</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">/tmp:rw,exec,nosuid,size=</span><span style="color: #F8F8F8">512</span><span style="color: #9DB1C5">m</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">--tmpfs</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">/run:rw,noexec,nosuid,size=</span><span style="color: #F8F8F8">64</span><span style="color: #9DB1C5">m</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">--pids-limit</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">512</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">--memory</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">4</span><span style="color: #9DB1C5">g</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">HOME=/home/sandbox</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">NVM_DIR=/home/sandbox/.nvm</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">NVM_SOURCE=/opt/nvm</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">SHELL=/bin/bash</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">BASH_ENV=/etc/opencode-sandbox/bash_env</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">-v</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;$VOLUME:/home/sandbox&quot;</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">-v</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;$PROJECT:/work&quot;</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">-w</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">/work</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #FFAB70">&quot;$IMAGE&quot;</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #9DB1C5">/work</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">    </span><span style="color: #FFAB70">&quot;$@&quot;</span></span>
+<span class="line"></span></code></pre>
+<h3><code>opencode-sandbox/build.sh</code></h3>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #6B737C">#!/usr/bin/env bash</span></span>
+<span class="line"><span style="color: #B392F0">set </span><span style="color: #9DB1C5">-euo</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">pipefail</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">SCRIPT_DIR</span><span style="color: #F97583">=</span><span style="color: #FFAB70">&quot;$(</span><span style="color: #B392F0">cd</span><span style="color: #FFAB70"> </span><span style="color: #9DB1C5">--</span><span style="color: #FFAB70"> &quot;$(</span><span style="color: #B392F0">dirname</span><span style="color: #FFAB70"> </span><span style="color: #9DB1C5">--</span><span style="color: #FFAB70"> &quot;${BASH_SOURCE[0]}&quot;)&quot; </span><span style="color: #BBBBBB">&amp;&amp;</span><span style="color: #FFAB70"> </span><span style="color: #B392F0">pwd</span><span style="color: #FFAB70">)&quot;</span></span>
+<span class="line"><span style="color: #B392F0">cd </span><span style="color: #FFAB70">&quot;$SCRIPT_DIR&quot;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">exec </span><span style="color: #9DB1C5">podman</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">build</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">-f</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">Containerfile</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">-t</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-sandbox:local</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">.</span></span>
+<span class="line"></span></code></pre>
+<p>Make scripts executable:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">chmod </span><span style="color: #9DB1C5">+x</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-sandbox/opencode-sandbox</span></span>
+<span class="line"><span style="color: #B392F0">chmod </span><span style="color: #9DB1C5">+x</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-sandbox/build.sh</span></span>
+<span class="line"></span></code></pre>
+<hr>
+<h2>Build</h2>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">cd </span><span style="color: #9DB1C5">opencode-sandbox</span></span>
+<span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">build</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">-f</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">Containerfile</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">-t</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-sandbox:local</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">.</span></span>
+<span class="line"></span></code></pre>
+<p>Or:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">cd </span><span style="color: #9DB1C5">opencode-sandbox</span></span>
+<span class="line"><span style="color: #B392F0">./build.sh</span></span>
+<span class="line"></span></code></pre>
+<p>No Compose file is needed.</p>
+<hr>
+<h2>Run</h2>
+<p>Using the wrapper:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">cd </span><span style="color: #9DB1C5">~/your-project</span></span>
+<span class="line"><span style="color: #B392F0">/path/to/opencode-sandbox/opencode-sandbox</span></span>
+<span class="line"></span></code></pre>
+<p>Or add to PATH:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">mkdir </span><span style="color: #9DB1C5">-p</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">~/.local/bin</span></span>
+<span class="line"><span style="color: #B392F0">ln </span><span style="color: #9DB1C5">-s</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">/path/to/opencode-sandbox/opencode-sandbox</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">~/.local/bin/opencode-sandbox</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">cd </span><span style="color: #9DB1C5">~/your-project</span></span>
+<span class="line"><span style="color: #B392F0">opencode-sandbox</span></span>
+<span class="line"></span></code></pre>
+<p>With a specific project:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">opencode-sandbox </span><span style="color: #9DB1C5">~/your-project</span></span>
+<span class="line"></span></code></pre>
+<p>Pass extra OpenCode args after <code>--</code>:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">opencode-sandbox </span><span style="color: #9DB1C5">~/your-project</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">--</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">--model</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">provider/model</span></span>
+<span class="line"></span></code></pre>
+<h3>Equivalent <code>podman run</code></h3>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">inspect</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-home</span><span style="color: #B392F0"> </span><span style="color: #F97583">&gt;</span><span style="color: #9DB1C5">/dev/null</span><span style="color: #B392F0"> </span><span style="color: #F97583">2&gt;&amp;1</span><span style="color: #B392F0"> </span><span style="color: #F97583">||</span><span style="color: #B392F0"> podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">create</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-home</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">run</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">--rm</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">-it</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">--name</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;opencode-sandbox-$&quot;</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">--userns</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">keep-id</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">--user</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">1000</span><span style="color: #9DB1C5">:1000</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">--cap-drop=ALL</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">--security-opt</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">no-new-privileges:</span><span style="color: #79B8FF">true</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">--read-only</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">--tmpfs</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">/tmp:rw,exec,nosuid,size=</span><span style="color: #F8F8F8">512</span><span style="color: #9DB1C5">m</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">--tmpfs</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">/run:rw,noexec,nosuid,size=</span><span style="color: #F8F8F8">64</span><span style="color: #9DB1C5">m</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">--pids-limit</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">512</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">--memory</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">4</span><span style="color: #9DB1C5">g</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">HOME=/home/sandbox</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">NVM_DIR=/home/sandbox/.nvm</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">NVM_SOURCE=/opt/nvm</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">SHELL=/bin/bash</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">-e</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">BASH_ENV=/etc/opencode-sandbox/bash_env</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">-v</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-home:/home/sandbox</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">-v</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;$PWD:/work&quot;</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">-w</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">/work</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">opencode-sandbox:local</span><span style="color: #B392F0"> \</span></span>
+<span class="line"><span style="color: #B392F0">  </span><span style="color: #9DB1C5">/work</span></span>
+<span class="line"></span></code></pre>
+<hr>
+<h2>First-time setup</h2>
+<p>On first run, inside the container:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #b392f0">/connect</span></span>
+<span class="line"><span style="color: #b392f0"></span></span></code></pre>
+<p>OpenCode stores provider credentials in its own storage inside <code>opencode-home</code>. No provider API key env var is needed.</p>
+<p>Verify:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">opencode </span><span style="color: #9DB1C5">auth</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">list</span></span>
+<span class="line"><span style="color: #B392F0">opencode </span><span style="color: #9DB1C5">debug</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">paths</span></span>
+<span class="line"></span></code></pre>
+<p><code>opencode debug paths</code> shows OpenCode paths inside the container. In this image, data lives under <code>/home/sandbox/.local/share/opencode</code>, config under <code>/home/sandbox/.config/opencode</code>, cache under <code>/home/sandbox/.cache/opencode</code>, state under <code>/home/sandbox/.local/state/opencode</code>, DB at <code>/home/sandbox/.local/share/opencode/opencode.db</code>, etc.</p>
+<hr>
+<h2><code>nvm</code> inside the sandbox</h2>
+<p><code>nvm</code> is preinstalled, but <code>nvm</code> is <strong>a sourced shell function</strong>, not a standalone binary. <code>command -v nvm</code> may not show it in every shell.</p>
+<p>Because <code>BASH_ENV=/etc/opencode-sandbox/bash_env</code>, noninteractive <strong>bash</strong> sources <code>/opt/nvm/nvm.sh</code>. But OpenCode might launch <code>/bin/sh</code>, so explicit sourcing is the reliable form:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">source </span><span style="color: #FFAB70">&quot;$NVM_DIR/nvm.sh&quot;</span></span>
+<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">install</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">22</span></span>
+<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">alias</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">default</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">22</span></span>
+<span class="line"><span style="color: #B392F0">node </span><span style="color: #9DB1C5">-v</span></span>
+<span class="line"><span style="color: #B392F0">npm </span><span style="color: #9DB1C5">-v</span></span>
+<span class="line"></span></code></pre>
+<p>Useful checks:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">--version</span></span>
+<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">current</span></span>
+<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">ls</span></span>
+<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">ls-remote</span></span>
+<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">which</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">node</span></span>
+<span class="line"></span></code></pre>
+<p><code>nvm</code> doesn't need <code>sudo</code>. Node versions are installed into <code>/home/sandbox/.nvm</code>, so they persist in <code>opencode-home</code>. But it's still user-space; it can't install system packages.</p>
+<p>Project <code>.nvmrc</code>:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #b392f0">22</span></span>
+<span class="line"><span style="color: #b392f0"></span></span></code></pre>
+<p>Then inside:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">source </span><span style="color: #FFAB70">&quot;$NVM_DIR/nvm.sh&quot;</span></span>
+<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">install</span></span>
+<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">use</span></span>
+<span class="line"></span></code></pre>
+<p>Across separate shell invocations, rely on <code>nvm alias default</code>, <code>.nvmrc</code>, <code>nvm exec</code>, or explicit <code>source</code>. <code>nvm use</code> affects the current shell only.</p>
+<p>If <code>nvm install</code> can't find prebuilt Node for Alpine musl, it may compile from source. The image includes <code>build-base</code>, <code>python3</code>, <code>openssl-dev</code>, <code>linux-headers</code>, etc. If you don't want source fallback:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">NVM_NO_SOURCE_FALLBACK</span><span style="color: #F97583">=</span><span style="color: #F8F8F8">1</span><span style="color: #B392F0"> nvm </span><span style="color: #9DB1C5">install</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">22</span></span>
+<span class="line"></span></code></pre>
+<hr>
+<h2>Persistence and reset</h2>
+<p><code>podman run --rm</code> removes the <strong>container</strong>. It does not remove named volume <code>opencode-home</code>.</p>
+<p><code>--rm</code> removes the container on exit. <code>opencode-home</code> persists unless removed. <code>/work</code> is your host project. <code>/tmp</code> and <code>/run</code> are tmpfs. <code>nvm</code> persists under <code>/home/sandbox/.nvm</code>.</p>
+<p>Inspect:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">inspect</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-home</span></span>
+<span class="line"></span></code></pre>
+<p>Remove one provider:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">opencode </span><span style="color: #9DB1C5">auth</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">logout</span><span style="color: #B392F0"> </span><span style="color: #F97583">&lt;</span><span style="color: #9DB1C5">provide</span><span style="color: #B392F0">r</span><span style="color: #F97583">&gt;</span></span>
+<span class="line"></span></code></pre>
+<p>Reset everything OpenCode + nvm inside the sandbox volume:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">rm</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-home</span></span>
+<span class="line"></span></code></pre>
+<p>Careful: that deletes persisted auth, config, DB, history, caches, and nvm-installed Node versions.</p>
+<hr>
+<h2>Security notes</h2>
+<p>What I deliberately did <strong>not</strong> do:</p>
+<ul>
+<li>no <code>docker-compose.yml</code></li>
+<li>no Podman/Docker socket</li>
+<li>no host <code>$HOME</code> mount</li>
+<li>no <code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.gnupg</code>, <code>~/.config</code>, <code>~/.opencode</code></li>
+<li>no <code>/var/run/podman/podman.sock</code>, <code>/run/user/$UID/podman/podman.sock</code>, <code>/var/run/docker.sock</code></li>
+<li>no <code>/</code>, <code>/proc</code>, <code>/sys</code>, <code>/dev</code></li>
+<li>no extra secret mounts</li>
+<li>no <code>--privileged</code></li>
+<li>no <code>--network host</code></li>
+<li>no <code>--network none</code>; full outbound is intentional here</li>
+<li>no published ports</li>
+<li>no <code>opencode serve</code>, <code>opencode pair</code>, <code>opencode attach</code>, <code>opencode acp</code></li>
+<li>no <code>sudo</code> inside the sandbox</li>
+<li>no <code>--user root</code></li>
+<li>no <code>opencode upgrade</code> inside disposable image</li>
+<li>no model-provider API key env var</li>
+<li>no system package install at runtime</li>
+<li>no claim this is a hard security boundary</li>
+</ul>
+<p>Used hardening:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #b392f0">rootless Podman</span></span>
+<span class="line"><span style="color: #b392f0">--userns keep-id</span></span>
+<span class="line"><span style="color: #b392f0">--user 1000:1000</span></span>
+<span class="line"><span style="color: #b392f0">non-root HOME</span></span>
+<span class="line"><span style="color: #b392f0">--cap-drop=ALL</span></span>
+<span class="line"><span style="color: #b392f0">--security-opt no-new-privileges:true</span></span>
+<span class="line"><span style="color: #b392f0">--read-only</span></span>
+<span class="line"><span style="color: #b392f0">--tmpfs /tmp</span></span>
+<span class="line"><span style="color: #b392f0">--tmpfs /run</span></span>
+<span class="line"><span style="color: #b392f0">--pids-limit 512</span></span>
+<span class="line"><span style="color: #b392f0">--memory 4g</span></span>
+<span class="line"><span style="color: #b392f0">minimal mounts</span></span>
+<span class="line"><span style="color: #b392f0">no socket</span></span>
+<span class="line"><span style="color: #b392f0">no privileged mode</span></span>
+<span class="line"><span style="color: #b392f0">no-new-privileges</span></span>
+<span class="line"><span style="color: #b392f0">resource limits</span></span>
+<span class="line"><span style="color: #b392f0"></span></span></code></pre>
+<p><code>--read-only</code> protects image FS, not <code>opencode-home</code> or <code>/work</code>, which are writable mounts. If host <code>.git</code> history can be rewritten, <code>.git</code> is inside <code>/work</code>. Use git clean state and limited credentials.</p>
+<hr>
+<h2>Stronger alternatives</h2>
+<p>Use this recipe if you want a simple personal sandbox. Consider stronger isolation when the threat model requires it.</p>
+<h3>gVisor</h3>
+<p>Rootless container + <code>no-new-privileges</code> + <code>cap-drop</code> reduces risk, but still shares the host kernel. <strong>gVisor</strong> intercepts syscalls and can reduce kernel attack surface. With Podman, run with a registered <code>runsc</code> runtime. Trade-off: compatibility/performance overhead; some things like <code>nvm</code> compiling Node or native packages may need extra care. <code>nvm</code> + <code>no-new-privileges</code> can be trickier.</p>
+<h3>Kata / Firecracker / microVM</h3>
+<p><strong>MicroVM</strong> options give the agent a separate kernel. If you want a stronger boundary than any container, look at <strong>Kata Containers</strong>, <strong>Firecracker</strong>, or microVM-based sandboxes. Requires KVM on Linux. Stronger isolation, more setup and resource cost.</p>
+<h3><code>inoio/agents-sandbox</code></h3>
+<p>If you already have KVM, <code>agents-sandbox</code> runs coding agents in a microVM per project and has <strong>host-side secret injection</strong>. <code>opencode</code>/<code>opencode2</code> are supported. It can avoid putting real provider credentials in the agent environment. Trade-off: heavier tooling; no longer “just a simple rootless Podman wrapper.”</p>
+<h3><code>nono</code></h3>
+<p>If shared-kernel container isolation is enough but credential safety is the concern, <strong>nono</strong> uses kernel-enforced filesystem/network restrictions and can do <strong>proxy credential injection</strong>: the agent sees a phantom token, real key stays outside. Trade-off: another sandbox layer; no full VM boundary.</p>
+<h3><code>Antiquete/opencode-sandbox</code></h3>
+<p>OpenCode-specific alternative using official <code>ghcr.io/anomalyco/opencode</code>, seccomp guard, session persistence, Podman auto-selection, optional gVisor. Useful if you want prebuilt hardening rather than a hand-written <code>Containerfile</code>.</p>
+<h3><code>faern/agent-sandbox</code></h3>
+<p>Simple rootless-Podman script for OpenCode/Claude Code. Less OpenCode-specific than this recipe, but nicely auditable.</p>
+<h3><code>amedeos/another-ai-sandbox</code></h3>
+<p>Hardened rootless Podman images, read-only rootfs, tmpfs home, optional <strong>BPF LSM command blocking</strong>. But its <code>opencode</code> support may use OpenAI-compatible provider config instead of native OpenCode <code>/connect</code>. Trade-off: provider setup differs.</p>
+<h3>Docker Sandboxes / <code>sbx</code></h3>
+<p>Docker's official sandbox UX can be great, but it is Docker-centered/closed-source and may require account terms. Not the point of this Podman recipe.</p>
+<hr>
+<h2>Minimal recipe summary</h2>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #6B737C"># files...</span></span>
+<span class="line"><span style="color: #6B737C"># opencode-sandbox/Containerfile</span></span>
+<span class="line"><span style="color: #6B737C"># opencode-sandbox/bash_env</span></span>
+<span class="line"><span style="color: #6B737C"># opencode-sandbox/build.sh</span></span>
+<span class="line"><span style="color: #6B737C"># opencode-sandbox/opencode-sandbox</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">cd </span><span style="color: #9DB1C5">opencode-sandbox</span></span>
+<span class="line"><span style="color: #B392F0">./build.sh</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">ln </span><span style="color: #9DB1C5">-s</span><span style="color: #B392F0"> $PWD</span><span style="color: #9DB1C5">/opencode-sandbox</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">~/.local/bin/opencode-sandbox</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #B392F0">cd </span><span style="color: #9DB1C5">~/your-project</span></span>
+<span class="line"><span style="color: #B392F0">opencode-sandbox</span></span>
+<span class="line"></span>
+<span class="line"><span style="color: #6B737C"># inside:</span></span>
+<span class="line"><span style="color: #6B737C"># /connect</span></span>
+<span class="line"><span style="color: #6B737C"># opencode auth list</span></span>
+<span class="line"><span style="color: #6B737C"># source &quot;$NVM_DIR/nvm.sh&quot;; nvm install 22; nvm alias default 22</span></span>
+<span class="line"></span></code></pre>
+<p>No Compose. One persistent OpenCode volume. One current-project bind mount. Disposable container. <code>nvm</code> preinstalled. No provider key env var. Real key inside sandbox, readable there, exfiltratable if egress allows. Use a dedicated low-limit key. Not a VM.</p>
+
+  </main>
+  <footer style="color:burlywood">
+    2026 - Rafael Santos
+  </footer>
+  
+  <script type="text/javascript" src="/blog/copy-button.js"></script>
+</body>
+
+</html>

@@ -1,0 +1,90 @@
+# Containerfile for a one-shot rootless Podman sandbox.
+# Debian trixie (glibc) instead of Alpine (musl).
+FROM debian:trixie-slim
+
+ARG OPENCODE_VERSION=2.4.4
+ARG OPENCODE_ASSET=opencode-linux-x64.tar.gz
+ARG NVM_VERSION=v0.41.0
+ARG DEBIAN_FRONTEND=noninteractive
+
+USER root
+
+# Base tools, a C toolchain for nvm/native npm modules, and some extras.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        curl \
+        wget \
+        git \
+        coreutils \
+        tar \
+        gzip \
+        xz-utils \
+        unzip \
+        zip \
+        grep \
+        sed \
+        util-linux \
+        findutils \
+        binutils \
+        build-essential \
+        python3 \
+        libssl-dev \
+        pkg-config \
+        less \
+        procps \
+        psmisc \
+        jq \
+        ripgrep \
+        fd-find \
+        file \
+        tree \
+        vim-tiny \
+        passwd \
+    && rm -rf /var/lib/apt/lists/*
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# Debian's fd-find installs the binary as fdfind.
+RUN if [ -x /usr/bin/fdfind ]; then ln -sf /usr/bin/fdfind /usr/local/bin/fd; fi
+
+RUN groupadd -g 1000 sandbox \
+    && useradd -m -u 1000 -g 1000 -s /bin/bash sandbox \
+    && mkdir -p /work /opt/nvm /etc/opencode-sandbox \
+    && chown -R 1000:1000 /work /home/sandbox
+
+# Pin OpenCode and use the glibc build, not the musl one.
+# Override OPENCODE_ASSET for arm64 (opencode-linux-arm64.tar.gz)
+# or pre-AVX2 CPUs (opencode-linux-x64-baseline.tar.gz).
+RUN curl -fsSL "https://opencode.ai/files/bin/${OPENCODE_VERSION}/${OPENCODE_ASSET}" \
+      | tar -xz -C /usr/local/bin \
+    && chmod 0755 /usr/local/bin/opencode
+
+# nvm itself lives in the image; Node versions go into the persistent home volume.
+RUN curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh" \
+      | NVM_DIR=/opt/nvm PROFILE=/dev/null bash \
+    && chmod -R a+rX /opt/nvm \
+    && /bin/bash -c 'NVM_DIR=/opt/nvm; . /opt/nvm/nvm.sh; nvm --version'
+
+COPY bash_env /etc/opencode-sandbox/bash_env
+
+ENV HOME=/home/sandbox \
+    XDG_CONFIG_HOME=/home/sandbox/.config \
+    XDG_DATA_HOME=/home/sandbox/.local/share \
+    XDG_STATE_HOME=/home/sandbox/.local/state \
+    XDG_CACHE_HOME=/home/sandbox/.cache \
+    NVM_DIR=/home/sandbox/.nvm \
+    NVM_SOURCE=/opt/nvm \
+    SHELL=/bin/bash \
+    BASH_ENV=/etc/opencode-sandbox/bash_env \
+    NPM_CONFIG_UPDATE_NOTIFIER=false
+
+RUN mkdir -p /home/sandbox/.nvm \
+    && chown -R 1000:1000 /home/sandbox \
+    && chmod 0644 /etc/opencode-sandbox/bash_env
+
+USER 1000:1000
+WORKDIR /work
+
+ENTRYPOINT ["opencode"]

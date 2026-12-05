@@ -1,0 +1,15 @@
+# shellcheck shell=sh
+# Sourced by noninteractive bash via BASH_ENV.
+
+export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+export NVM_SOURCE="${NVM_SOURCE:-/opt/nvm}"
+
+# nvm is preinstalled in the image at /opt/nvm.
+if [ -s /opt/nvm/nvm.sh ]; then
+    . /opt/nvm/nvm.sh
+fi
+
+# If an agent installed its own nvm copy in the persistent home, source that too.
+if [ -s "$NVM_DIR/nvm.sh" ]; then
+    . "$NVM_DIR/nvm.sh"
+fi

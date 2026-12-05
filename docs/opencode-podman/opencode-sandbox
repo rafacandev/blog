@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+IMAGE="${OPENCODE_SANDBOX_IMAGE:-opencode-sandbox:local}"
+VOLUME="${OPENCODE_SANDBOX_VOLUME:-opencode-home}"
+
+if ! command -v podman >/dev/null 2>&1; then
+    echo "error: podman is required" >&2
+    exit 1
+fi
+
+PROJECT="${1:-$PWD}"
+if [ "$#" -gt 0 ]; then
+    shift
+fi
+
+# Allow: opencode-sandbox /path/to/project -- --opencode-flag
+if [ "${1:-}" = "--" ]; then
+    shift
+fi
+
+if [ ! -d "$PROJECT" ]; then
+    echo "error: project directory does not exist: $PROJECT" >&2
+    exit 1
+fi
+
+PROJECT="$(realpath "$PROJECT")"
+
+# Don't fail if the named volume already exists.
+if ! podman volume inspect "$VOLUME" >/dev/null 2>&1; then
+    podman volume create "$VOLUME" >/dev/null
+fi
+
+# keep-id:uid=1000,gid=1000 maps the host user (whatever UID/GID) onto
+# 1000 inside the container. The image and the home volume stay owned
+# by 1000, and files written to /work map back to the host user.
+exec podman run --rm -it \
+    --name "opencode-sandbox-$$" \
+    --userns keep-id:uid=1000,gid=1000 \
+    --user 1000:1000 \
+    --cap-drop=ALL \
+    --security-opt no-new-privileges:true \
+    --read-only \
+    --tmpfs /tmp:rw,exec,nosuid,size=512m \
+    --tmpfs /run:rw,noexec,nosuid,size=64m \
+    --tmpfs /var/tmp:rw,noexec,nosuid,size=256m \
+    --pids-limit 512 \
+    --memory 4g \
+    -e HOME=/home/sandbox \
+    -e NVM_DIR=/home/sandbox/.nvm \
+    -e NVM_SOURCE=/opt/nvm \
+    -e SHELL=/bin/bash \
+    -e BASH_ENV=/etc/opencode-sandbox/bash_env \
+    -v "$VOLUME:/home/sandbox" \
+    -v "$PROJECT:/work" \
+    -w /work \
+    "$IMAGE" \
+    /work \
+    "$@"

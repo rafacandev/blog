@@ -67,6 +67,30 @@ What the wrapper sets up:
 - project directory at `/work` (read-write).
 - `--read-only` rootfs; tmpfs `/tmp`, `/run`, `/var/tmp`; `--cap-drop=ALL`; `no-new-privileges`; pids/memory limits.
 
+### BASH_ENV and spawned processes
+
+The entrypoint starts OpenCode through `bash -c`. Non-interactive bash sources `BASH_ENV` (`bash_env`), so nvm puts `node`, `npm`, and `npx` on OpenCode's PATH, and every process OpenCode spawns inherits that PATH.
+
+Tools reach Node in two ways:
+
+| Path | Launch | nvm via |
+|------|--------|---------|
+| Shell tool | `bash -c` | `BASH_ENV` in its own shell |
+| Local MCP server | `spawn("npx", ...)` from OpenCode's Node process | inherited `PATH` from OpenCode |
+
+A local MCP server gets no shell of its own, so it depends entirely on the PATH it inherits. Without nvm on it, the spawn fails before the server starts:
+
+```text
+NotFound: ChildProcess.spawn (npx ...)  # ENOENT, npx is not on PATH
+```
+
+Check the running container:
+
+```bash
+opencode mcp list                               # ✓ for each configured server
+tr '\0' '\n' < /proc/1/environ | grep '^PATH='  # includes the active nvm bin dir
+```
+
 ## Reset
 
 ```bash
@@ -84,6 +108,8 @@ podman volume rm opencode-home    # auth, config, DB, history, nvm
 - Network is unrestricted by design.
 - `$PWD` is read-write: `.env`, `.npmrc`, `.git` credentials are exposed. Keep secrets out.
 - `nvm` is not a system package manager.
+- `BASH_ENV` is a bash feature: anything launched without a shell relies on the PATH it inherits, which is why the entrypoint goes through `bash -c`.
+- Playwright MCP: `@playwright/mcp` needs browser binaries and system libs; both must be installed at build time because the rootfs is read-only and there is no root at runtime. Run `playwright install-deps chromium` as root in the Containerfile and `npx -y @playwright/mcp@0.0.82 install-browser chrome-for-testing` in the persistent home on first use; `trixie-slim` otherwise lacks `libglib-2.0.so.0`, `libnss3.so`, `libX11.so.6`, etc. Ensure `--output-dir` points at a directory that exists in the `/tmp` tmpfs.
 - `--read-only` protects the image, not `opencode-home` or `/work`.
 
 Stronger boundaries if needed: gVisor, Kata/Firecracker, or a microVM sandbox.
@@ -186,7 +212,9 @@ RUN mkdir -p /home/sandbox/.nvm \
 USER 1000:1000
 WORKDIR /work
 
-ENTRYPOINT ["opencode"]
+# bash -c is non-interactive, so BASH_ENV is sourced and nvm puts node/npm/npx
+# on OpenCode's PATH, inherited by every process it spawns. Trailing "opencode" is $0.
+ENTRYPOINT ["/bin/bash", "-c", "exec opencode \"$@\"", "opencode"]
 ```
 
 ### [bash_env](./bash_env)

@@ -78,6 +78,37 @@
 <li>project directory at <code>/work</code> (read-write).</li>
 <li><code>--read-only</code> rootfs; tmpfs <code>/tmp</code>, <code>/run</code>, <code>/var/tmp</code>; <code>--cap-drop=ALL</code>; <code>no-new-privileges</code>; pids/memory limits.</li>
 </ul>
+<h3>BASH_ENV and spawned processes</h3>
+<p>The entrypoint starts OpenCode through <code>bash -c</code>. Non-interactive bash sources <code>BASH_ENV</code> (<code>bash_env</code>), so nvm puts <code>node</code>, <code>npm</code>, and <code>npx</code> on OpenCode's PATH, and every process OpenCode spawns inherits that PATH.</p>
+<p>Tools reach Node in two ways:</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Launch</th>
+<th>nvm via</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shell tool</td>
+<td><code>bash -c</code></td>
+<td><code>BASH_ENV</code> in its own shell</td>
+</tr>
+<tr>
+<td>Local MCP server</td>
+<td><code>spawn(&quot;npx&quot;, ...)</code> from OpenCode's Node process</td>
+<td>inherited <code>PATH</code> from OpenCode</td>
+</tr>
+</tbody>
+</table>
+<p>A local MCP server gets no shell of its own, so it depends entirely on the PATH it inherits. Without nvm on it, the spawn fails before the server starts:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #b392f0">NotFound: ChildProcess.spawn (npx ...)  # ENOENT, npx is not on PATH</span></span>
+<span class="line"><span style="color: #b392f0"></span></span></code></pre>
+<p>Check the running container:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">opencode </span><span style="color: #9DB1C5">mcp</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">list</span><span style="color: #B392F0">                               </span><span style="color: #6B737C"># ✓ for each configured server</span></span>
+<span class="line"><span style="color: #B392F0">tr </span><span style="color: #FFAB70">&#39;\0&#39;</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&#39;\n&#39;</span><span style="color: #B392F0"> </span><span style="color: #F97583">&lt;</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">/proc/1/environ</span><span style="color: #B392F0"> </span><span style="color: #F97583">|</span><span style="color: #B392F0"> grep </span><span style="color: #FFAB70">&#39;^PATH=&#39;</span><span style="color: #B392F0">  </span><span style="color: #6B737C"># includes the active nvm bin dir</span></span>
+<span class="line"></span></code></pre>
 <h2>Reset</h2>
 <pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">inspect</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-home</span></span>
 <span class="line"><span style="color: #B392F0">opencode </span><span style="color: #9DB1C5">auth</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">logout</span><span style="color: #B392F0"> </span><span style="color: #F97583">&lt;</span><span style="color: #9DB1C5">provide</span><span style="color: #B392F0">r</span><span style="color: #F97583">&gt;</span></span>
@@ -92,6 +123,8 @@
 <li>Network is unrestricted by design.</li>
 <li><code>$PWD</code> is read-write: <code>.env</code>, <code>.npmrc</code>, <code>.git</code> credentials are exposed. Keep secrets out.</li>
 <li><code>nvm</code> is not a system package manager.</li>
+<li><code>BASH_ENV</code> is a bash feature: anything launched without a shell relies on the PATH it inherits, which is why the entrypoint goes through <code>bash -c</code>.</li>
+<li>Playwright MCP: <code>@playwright/mcp</code> needs browser binaries and system libs; both must be installed at build time because the rootfs is read-only and there is no root at runtime. Run <code>playwright install-deps chromium</code> as root in the Containerfile and <code>npx -y @playwright/mcp@0.0.82 install-browser chrome-for-testing</code> in the persistent home on first use; <code>trixie-slim</code> otherwise lacks <code>libglib-2.0.so.0</code>, <code>libnss3.so</code>, <code>libX11.so.6</code>, etc. Ensure <code>--output-dir</code> points at a directory that exists in the <code>/tmp</code> tmpfs.</li>
 <li><code>--read-only</code> protects the image, not <code>opencode-home</code> or <code>/work</code>.</li>
 </ul>
 <p>Stronger boundaries if needed: gVisor, Kata/Firecracker, or a microVM sandbox.</p>
@@ -188,7 +221,9 @@
 <span class="line"><span style="color: #F97583">USER</span><span style="color: #B392F0"> 1000:1000</span></span>
 <span class="line"><span style="color: #F97583">WORKDIR</span><span style="color: #B392F0"> /work</span></span>
 <span class="line"></span>
-<span class="line"><span style="color: #F97583">ENTRYPOINT</span><span style="color: #B392F0"> [</span><span style="color: #FFAB70">&quot;opencode&quot;</span><span style="color: #B392F0">]</span></span>
+<span class="line"><span style="color: #6B737C"># bash -c is non-interactive, so BASH_ENV is sourced and nvm puts node/npm/npx</span></span>
+<span class="line"><span style="color: #6B737C"># on OpenCode&#39;s PATH, inherited by every process it spawns. Trailing &quot;opencode&quot; is $0.</span></span>
+<span class="line"><span style="color: #F97583">ENTRYPOINT</span><span style="color: #B392F0"> [</span><span style="color: #FFAB70">&quot;/bin/bash&quot;</span><span style="color: #B392F0">, </span><span style="color: #FFAB70">&quot;-c&quot;</span><span style="color: #B392F0">, </span><span style="color: #FFAB70">&quot;exec opencode \&quot;$@\&quot;&quot;</span><span style="color: #B392F0">, </span><span style="color: #FFAB70">&quot;opencode&quot;</span><span style="color: #B392F0">]</span></span>
 <span class="line"></span></code></pre>
 <h3><a href="./bash_env">bash_env</a></h3>
 <pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #6B737C"># shellcheck shell=sh</span></span>

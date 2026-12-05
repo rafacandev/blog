@@ -87,4 +87,6 @@ RUN mkdir -p /home/sandbox/.nvm \
 USER 1000:1000
 WORKDIR /work
 
-ENTRYPOINT ["opencode"]
+# bash -c is non-interactive, so BASH_ENV is sourced and nvm puts node/npm/npx
+# on OpenCode's PATH, inherited by every process it spawns. Trailing "opencode" is $0.
+ENTRYPOINT ["/bin/bash", "-c", "exec opencode \"$@\"", "opencode"]

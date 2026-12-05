@@ -38,13 +38,6 @@
     <h1>Sandboxing OpenCode with rootless Podman</h1>
 <p>One-shot rootless Podman sandbox for <a href="https://opencode.ai">OpenCode</a>: Debian trixie (glibc), <code>nvm</code>, a persistent <code>opencode-home</code> volume, and only <code>$PWD</code> mounted at <code>/work</code>.</p>
 <p><strong>This is container containment, not a VM.</strong> The provider key lives inside the sandbox and is readable there.</p>
-<h2>Why Debian</h2>
-<ul>
-<li><code>nvm</code> Node prebuilds target glibc; on musl it often compiles Node from source.</li>
-<li>Native npm modules and third-party binaries assume glibc more often.</li>
-<li>Debian has the broader tool set. Cost: a bigger image.</li>
-<li>OpenCode ships both builds; this pins the glibc tarball.</li>
-</ul>
 <h2>Prerequisites</h2>
 <pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">sudo </span><span style="color: #9DB1C5">apt</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">install</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">podman</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">uidmap</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">slirp4netns</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">fuse-overlayfs</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">dbus-user-session</span></span>
 <span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">info</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">--format</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&#39;{{.Host.Security.Rootless}}&#39;</span><span style="color: #B392F0">   </span><span style="color: #6B737C"># expect true</span></span>
@@ -85,32 +78,11 @@
 <li>project directory at <code>/work</code> (read-write).</li>
 <li><code>--read-only</code> rootfs; tmpfs <code>/tmp</code>, <code>/run</code>, <code>/var/tmp</code>; <code>--cap-drop=ALL</code>; <code>no-new-privileges</code>; pids/memory limits.</li>
 </ul>
-<h2>First run</h2>
-<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #b392f0">/connect</span></span>
-<span class="line"><span style="color: #b392f0"></span></span></code></pre>
-<p>Then:</p>
-<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">opencode </span><span style="color: #9DB1C5">auth</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">list</span></span>
-<span class="line"><span style="color: #B392F0">opencode </span><span style="color: #9DB1C5">debug</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">paths</span></span>
-<span class="line"></span></code></pre>
-<p>No provider API key env vars. Credentials live in <code>opencode-home</code>.</p>
-<h2>nvm</h2>
-<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">source </span><span style="color: #FFAB70">&quot;$NVM_DIR/nvm.sh&quot;</span></span>
-<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">install</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">22</span></span>
-<span class="line"><span style="color: #B392F0">nvm </span><span style="color: #9DB1C5">alias</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">default</span><span style="color: #B392F0"> </span><span style="color: #F8F8F8">22</span></span>
-<span class="line"></span></code></pre>
-<ul>
-<li>nvm itself: <code>/opt/nvm</code> (image).</li>
-<li>Node versions: <code>/home/sandbox/.nvm</code> (persistent volume).</li>
-<li><code>BASH_ENV</code> loads nvm for bash; source explicitly if OpenCode launches <code>sh</code>.</li>
-<li>Project <code>.nvmrc</code> (<code>22</code>): <code>nvm install &amp;&amp; nvm use</code>.</li>
-<li>Node comes from prebuilt glibc binaries; the toolchain is for <code>node-gyp</code>.</li>
-</ul>
 <h2>Reset</h2>
 <pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">inspect</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-home</span></span>
 <span class="line"><span style="color: #B392F0">opencode </span><span style="color: #9DB1C5">auth</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">logout</span><span style="color: #B392F0"> </span><span style="color: #F97583">&lt;</span><span style="color: #9DB1C5">provide</span><span style="color: #B392F0">r</span><span style="color: #F97583">&gt;</span></span>
 <span class="line"><span style="color: #B392F0">podman </span><span style="color: #9DB1C5">volume</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">rm</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">opencode-home</span><span style="color: #B392F0">    </span><span style="color: #6B737C"># auth, config, DB, history, nvm</span></span>
 <span class="line"></span></code></pre>
-<p>Reusing a volume from the Alpine setup? Its Node versions are musl and won't run on Debian. Reinstall or reset.</p>
 <h2>Notes and limits</h2>
 <ul>
 <li>Not a VM: shares the host kernel. Rootless reduces risk, doesn't remove it.</li>

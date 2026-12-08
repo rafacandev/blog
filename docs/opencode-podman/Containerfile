@@ -5,6 +5,8 @@ FROM debian:trixie-slim
 ARG OPENCODE_VERSION=2.4.4
 ARG OPENCODE_ASSET=opencode-linux-x64.tar.gz
 ARG NVM_VERSION=v0.41.0
+ARG NODE_VERSION=22.23.5
+ARG PLAYWRIGHT_MCP_VERSION=0.0.82
 ARG DEBIAN_FRONTEND=noninteractive
 
 USER root
@@ -51,7 +53,7 @@ RUN if [ -x /usr/bin/fdfind ]; then ln -sf /usr/bin/fdfind /usr/local/bin/fd; fi
 
 RUN groupadd -g 1000 sandbox \
     && useradd -m -u 1000 -g 1000 -s /bin/bash sandbox \
-    && mkdir -p /work /opt/nvm /etc/opencode-sandbox \
+    && mkdir -p /work /opt/nvm /opt/node /etc/opencode-sandbox \
     && chown -R 1000:1000 /work /home/sandbox
 
 # Pin OpenCode and use the glibc build, not the musl one.
@@ -61,6 +63,19 @@ RUN curl -fsSL "https://opencode.ai/files/bin/${OPENCODE_VERSION}/${OPENCODE_ASS
       | tar -xz -C /usr/local/bin \
     && chmod 0755 /usr/local/bin/opencode
 
+# Pinned system Node, independent of nvm. Local MCP servers are spawned
+# directly by OpenCode's Node process with no shell, so they inherit this
+# PATH as-is; nvm cannot be relied on for that (see bash_env).
+# The architecture is picked from the base image; note nodejs.org names
+# amd64 builds "x64", not what dpkg reports.
+RUN node_arch="$(dpkg --print-architecture)" \
+    && case "$node_arch" in amd64) node_arch=x64 ;; esac \
+    && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
+      | tar -xJ -C /opt/node --strip-components=1 \
+    && ln -s /opt/node/bin/node /usr/local/bin/node \
+    && ln -s /opt/node/bin/npm /usr/local/bin/npm \
+    && ln -s /opt/node/bin/npx /usr/local/bin/npx
+
 # nvm itself lives in the image; Node versions go into the persistent home volume.
 RUN curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh" \
       | NVM_DIR=/opt/nvm PROFILE=/dev/null bash \
@@ -68,6 +83,9 @@ RUN curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/inst
     && /bin/bash -c 'NVM_DIR=/opt/nvm; . /opt/nvm/nvm.sh; nvm --version'
 
 COPY bash_env /etc/opencode-sandbox/bash_env
+COPY entrypoint /usr/local/bin/opencode-sandbox-entrypoint
+COPY preflight /usr/local/bin/opencode-sandbox-preflight
+COPY README.md /etc/opencode-sandbox/README.md
 
 ENV HOME=/home/sandbox \
     XDG_CONFIG_HOME=/home/sandbox/.config \
@@ -76,17 +94,59 @@ ENV HOME=/home/sandbox \
     XDG_CACHE_HOME=/home/sandbox/.cache \
     NVM_DIR=/home/sandbox/.nvm \
     NVM_SOURCE=/opt/nvm \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
     SHELL=/bin/bash \
     BASH_ENV=/etc/opencode-sandbox/bash_env \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 
+# Playwright MCP prerequisites are baked at build time: the rootfs is
+# read-only at runtime, there is no root, and a first-use browser download
+# would land in the 512 MB /tmp tmpfs. On Debian, "playwright
+# install-deps chromium" installs google-chrome-stable (the .deb) with all
+# required libraries; "install-browser chrome" then resolves the chrome
+# channel to that system browser (it downloads only the matching ffmpeg
+# build into /opt/ms-playwright). This is the pinned @playwright/mcp
+# version's own tooling, so the browser revision follows the Google
+# Chrome stable .deb current at build time.
+RUN apt-get update \
+    && env HOME=/root npx -y -p "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
+        playwright install-deps chromium \
+    && rm -rf /var/lib/apt/lists/* /root/.npm \
+    && env HOME=/root npx -y "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" install-browser chrome \
+    && rm -rf /root/.npm /root/.cache \
+    && chown -R 1000:1000 /opt/ms-playwright
+
+# Build-time assertion: a base-image change must not silently drop a
+# shared library. The build fails here instead of the first browser
+# launch. Note /usr/bin/google-chrome is a shell wrapper; ldd needs the
+# real ELF binary. Falls back to a Chrome for Testing build if a future
+# Playwright stops resolving the channel to a system browser.
+RUN if [ -x /opt/google/chrome/chrome ]; then \
+        chrome_bin=/opt/google/chrome/chrome; \
+    else \
+        chrome_bin="$(find /opt/ms-playwright -type f -name chrome -path '*chrome-linux*' | head -n 1)"; \
+    fi \
+    && if [ -z "$chrome_bin" ]; then \
+        echo "error: no chrome binary in the image; install-browser failed" >&2; \
+        exit 1; \
+    fi \
+    && if ldd "$chrome_bin" | grep -q 'not found'; then \
+        echo "error: chrome is missing shared libraries; rebuild with 'playwright install-deps'" >&2; \
+        exit 1; \
+    fi \
+    && echo "build: chromium-based browser at ${chrome_bin}: shared libraries resolve"
+
 RUN mkdir -p /home/sandbox/.nvm \
     && chown -R 1000:1000 /home/sandbox \
-    && chmod 0644 /etc/opencode-sandbox/bash_env
+    && chmod 0755 /usr/local/bin/opencode-sandbox-entrypoint /usr/local/bin/opencode-sandbox-preflight \
+    && chmod 0644 /etc/opencode-sandbox/bash_env /etc/opencode-sandbox/README.md
 
 USER 1000:1000
 WORKDIR /work
 
-# bash -c is non-interactive, so BASH_ENV is sourced and nvm puts node/npm/npx
-# on OpenCode's PATH, inherited by every process it spawns. Trailing "opencode" is $0.
-ENTRYPOINT ["/bin/bash", "-c", "exec opencode \"$@\"", "opencode"]
+# The entrypoint is a non-interactive bash, so BASH_ENV is sourced before
+# OpenCode starts: node/npm/npx are on PATH and inherited by every process
+# it spawns. It also pre-creates the MCP output dir in the /tmp tmpfs,
+# refreshes $HOME/SANDBOX.md from the recipe baked into the image, and
+# runs the warnings-only preflight.
+ENTRYPOINT ["/usr/local/bin/opencode-sandbox-entrypoint"]

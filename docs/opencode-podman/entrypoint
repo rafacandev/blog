@@ -1,0 +1,25 @@
+#!/bin/bash
+# Container entrypoint. A non-interactive bash sources BASH_ENV
+# (/etc/opencode-sandbox/bash_env), so node/npm/npx are on PATH before
+# OpenCode starts, and every process it spawns inherits that PATH.
+set -euo pipefail
+
+# /tmp is a runtime tmpfs, so the image cannot pre-create the MCP
+# output directory.
+mkdir -p /tmp/opencode/playwright-mcp
+
+# Give agents inside the container a copy of the sandbox recipe so they
+# can understand how their container was built (troubleshooting aid).
+# The source of truth is baked into the image at
+# /etc/opencode-sandbox/README.md; refreshed on every start so an image
+# rebuild updates the copy.
+cp /etc/opencode-sandbox/README.md "$HOME/SANDBOX.md"
+
+# Warnings only; the hard guarantees (shared libraries, browser binaries)
+# are asserted at image build time. Disable with
+# OPENCODE_SANDBOX_PREFLIGHT=0.
+if [ "${OPENCODE_SANDBOX_PREFLIGHT:-1}" != "0" ]; then
+    opencode-sandbox-preflight || true
+fi
+
+exec opencode "$@"

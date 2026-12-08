@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Runtime sanity checks for the sandbox. Warnings only: the hard
+# guarantees (shared libraries, browser binaries) are asserted at image
+# build time. The entrypoint runs this on every start; disable with
+# OPENCODE_SANDBOX_PREFLIGHT=0.
+set -u
+
+ok()   { echo "preflight: ok: $*"; }
+warn() { echo "preflight: warning: $*" >&2; }
+
+if [ "$(id -u)" = "1000" ]; then
+    ok "running as uid 1000"
+else
+    warn "not running as uid 1000; file ownership will not map back to the host user"
+fi
+
+if command -v node >/dev/null 2>&1; then
+    ok "node $(node --version 2>/dev/null || echo '?') on PATH"
+else
+    warn "node is not on PATH; local MCP servers are spawned by OpenCode directly (no shell) and fail with ENOENT"
+fi
+
+if command -v npx >/dev/null 2>&1; then
+    ok "npx on PATH"
+else
+    warn "npx is not on PATH; MCP servers configured with npx will fail to spawn"
+fi
+
+chrome_bin=""
+if [ -x /opt/google/chrome/chrome ]; then
+    chrome_bin=/opt/google/chrome/chrome
+else
+    chrome_bin="$(find "${PLAYWRIGHT_BROWSERS_PATH:-/opt/ms-playwright}" -type f -name chrome -path '*chrome-linux*' 2>/dev/null | head -n 1)"
+fi
+if [ -n "$chrome_bin" ]; then
+    ok "chrome at ${chrome_bin}"
+    if ldd "$chrome_bin" 2>/dev/null | grep -q 'not found'; then
+        warn "chrome is missing shared libraries; rebuild the image (playwright install-deps)"
+    else
+        ok "chrome shared libraries resolve"
+    fi
+else
+    warn "no chrome binary in the image; rebuild the image (install-browser chrome)"
+fi
+
+if [ -d /tmp/opencode/playwright-mcp ] && [ -w /tmp/opencode/playwright-mcp ]; then
+    ok "/tmp/opencode/playwright-mcp is writable"
+else
+    warn "/tmp/opencode/playwright-mcp is missing or not writable; recreate it or point --output-dir elsewhere"
+fi

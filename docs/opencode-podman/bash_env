@@ -4,12 +4,28 @@
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 export NVM_SOURCE="${NVM_SOURCE:-/opt/nvm}"
 
-# nvm is preinstalled in the image at /opt/nvm.
+# Defensive floor: the image pins a system Node under /usr/local/bin, but
+# if some launcher stripped PATH, fall back to the install dir so
+# node/npm/npx are never missing. Local MCP servers are spawned by
+# OpenCode directly (no shell) and inherit this PATH as-is.
+if ! command -v npx >/dev/null 2>&1 && [ -x /opt/node/bin/npx ]; then
+    PATH="/opt/node/bin:$PATH"
+    export PATH
+fi
+
+# nvm is preinstalled in the image at /opt/nvm; Node versions land in the
+# persistent home volume. Sourcing nvm.sh runs "nvm_auto use": it activates
+# a version only when a default alias exists or .nvmrc resolves to an
+# installed version. It fails silently otherwise and leaves PATH untouched,
+# with the system Node still in place. nvm is a per-project layer, never
+# the thing the sandbox's tooling depends on.
 if [ -s /opt/nvm/nvm.sh ]; then
     . /opt/nvm/nvm.sh
 fi
 
-# If an agent installed its own nvm copy in the persistent home, source that too.
+# If an agent installed its own nvm copy in the persistent home, source
+# that too. (Code from the writable volume runs inside the sandbox as the
+# agent; it gains no privilege by being sourced here.)
 if [ -s "$NVM_DIR/nvm.sh" ]; then
     . "$NVM_DIR/nvm.sh"
 fi

@@ -19,10 +19,19 @@ screen height, aligned to the top or bottom edge of the screen.
 The shortcut and the percentage (0–100) are configurable in the extension's
 settings dialog.
 
+## Files
+
+| File | Description |
+|---|---|
+| [extension.js](./extension.js) | Main extension logic |
+| [metadata.json](./metadata.json) | Extension metadata and UUID |
+| [settings-schema.json](./settings-schema.json) | Settings dialog schema |
+
 ## Install
 
-The source lives in this directory. To make Cinnamon load it, link it into the
-user extensions folder:
+Download the three files above into a directory named
+`vertical-resize@local` inside `~/.local/share/cinnamon/extensions/`, or link
+this directory into the user extensions folder:
 
 ```sh
 ln -s "$PWD" ~/.local/share/cinnamon/extensions/vertical-resize@local

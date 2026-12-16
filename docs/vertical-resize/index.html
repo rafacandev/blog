@@ -62,9 +62,33 @@ screen height, aligned to the top or bottom edge of the screen.</p>
 </table>
 <p>The shortcut and the percentage (0–100) are configurable in the extension's
 settings dialog.</p>
+<h2>Files</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="./extension.js">extension.js</a></td>
+<td>Main extension logic</td>
+</tr>
+<tr>
+<td><a href="./metadata.json">metadata.json</a></td>
+<td>Extension metadata and UUID</td>
+</tr>
+<tr>
+<td><a href="./settings-schema.json">settings-schema.json</a></td>
+<td>Settings dialog schema</td>
+</tr>
+</tbody>
+</table>
 <h2>Install</h2>
-<p>The source lives in this directory. To make Cinnamon load it, link it into the
-user extensions folder:</p>
+<p>Download the three files above into a directory named
+<code>vertical-resize@local</code> inside <code>~/.local/share/cinnamon/extensions/</code>, or link
+this directory into the user extensions folder:</p>
 <pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">ln </span><span style="color: #9DB1C5">-s</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;$PWD&quot;</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">~/.local/share/cinnamon/extensions/vertical-resize@local</span></span>
 <span class="line"></span></code></pre>
 <p>Then restart Cinnamon (<code>Alt + F2</code>, type <code>r</code>, press Enter) and enable

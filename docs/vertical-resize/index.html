@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Vertical Resize Cinnamon Extension</title>
+  <link rel="stylesheet" href="/blog/styles.css">
+  <link rel="stylesheet" href="/blog/pico.classless.orange.min.css">
+</head>
+
+<body>
+  <header>
+    <nav>
+      <a href="/blog/">Home</a>
+      <div>
+        <div style="font-family: monospace; font-size: small; color:darkorange; position: relative; cursor:default;">
+          <div>┌──────────── Rafael Santos ─────────────┐</div>
+          <div>│​<span style="color: darkslategray;">1:</span>                                      │</div>
+          <div>│<span style="color: darkslategray;">2:</span>   myArr                              │</div>
+          <div>│<span style="color: darkslategray;">3:</span>    .sort(priority)                   │</div>
+          <div>│<span style="color: darkslategray;">4:</span>    .groupBy(topic)                   │</div>
+          <div>│<span style="color: darkslategray;">5:</span>                                      │</div>
+          <div>└─
+            <span style="background-color: darkorange; color: black;"> branch:master </span>
+            ───
+            <span style="background-color: darkslateblue; color: darkorange;"> status:coding </span>
+            ─┘
+          </div>
+          <img src="/blog/avatar.gif" style="width: 80px; position: absolute; bottom: .5rem; left: 59%; z-index: -1;" />
+        </div>
+      </div>
+      <a href="https://github.com/rafacandev/blog">GitHub</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Vertical Resize — Cinnamon extension</h1>
+<p>Resizes the currently focused window to full width and a percentage of the
+screen height, aligned to the top or bottom edge of the screen.</p>
+<h2>Defaults</h2>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Shortcut</th>
+<th>Height</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Resize at the top</td>
+<td><code>Super + g</code></td>
+<td>60%</td>
+</tr>
+<tr>
+<td>Resize at the bottom</td>
+<td><code>Super + b</code></td>
+<td>40%</td>
+</tr>
+</tbody>
+</table>
+<p>The shortcut and the percentage (0–100) are configurable in the extension's
+settings dialog.</p>
+<h2>Install</h2>
+<p>The source lives in this directory. To make Cinnamon load it, link it into the
+user extensions folder:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">ln </span><span style="color: #9DB1C5">-s</span><span style="color: #B392F0"> </span><span style="color: #FFAB70">&quot;$PWD&quot;</span><span style="color: #B392F0"> </span><span style="color: #9DB1C5">~/.local/share/cinnamon/extensions/vertical-resize@local</span></span>
+<span class="line"></span></code></pre>
+<p>Then restart Cinnamon (<code>Alt + F2</code>, type <code>r</code>, press Enter) and enable
+<strong>Vertical Resize</strong> under <em>Settings → Extensions</em>.</p>
+<h2>Uninstall</h2>
+<p>Disable the extension in <em>Settings → Extensions</em>, then remove the symlink:</p>
+<pre class="shiki min-dark" style="background-color: #1f1f1f" tabindex="0"><code><span class="line"><span style="color: #B392F0">rm </span><span style="color: #9DB1C5">~/.local/share/cinnamon/extensions/vertical-resize@local</span></span>
+<span class="line"></span></code></pre>
+<h2>Notes</h2>
+<ul>
+<li>The width and height are taken from the work area of the monitor that
+contains the focused window (the area not covered by panels), so the window
+spans the full available width.</li>
+<li>Maximized and fullscreen windows are ignored.</li>
+<li>Pressing a shortcut again simply re-applies the same geometry; there is no
+toggle/restore behavior.</li>
+</ul>
+
+  </main>
+  <footer style="color:burlywood">
+    2026 - Rafael Santos
+  </footer>
+  <script type="text/javascript" src="/blog/events.js"></script>
+  <script type="text/javascript" src="/blog/copy-button.js"></script>
+</body>
+
+</html>

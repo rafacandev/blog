@@ -1,0 +1,11 @@
+{
+    "uuid": "vertical-resize@local",
+    "name": "Vertical Resize",
+    "description": "Resize the focused window to full width and a chosen percentage of the screen height, anchored to the top or bottom edge.",
+    "version": "1.0.0",
+    "author": "local",
+    "url": "https://github.com/local/vertical-resize",
+    "cinnamon-version": [
+        "6.4"
+    ]
+}

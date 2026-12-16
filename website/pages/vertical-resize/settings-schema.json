@@ -1,0 +1,53 @@
+{
+    "layout": {
+        "type": "layout",
+        "pages": ["resize-page"],
+        "resize-page": {
+            "type": "page",
+            "title": "Resize",
+            "sections": ["top-section", "bottom-section"]
+        },
+        "top-section": {
+            "type": "section",
+            "title": "Resize horizontally at the top",
+            "keys": ["top-shortcut", "top-height"]
+        },
+        "bottom-section": {
+            "type": "section",
+            "title": "Resize horizontally at the bottom",
+            "keys": ["bottom-shortcut", "bottom-height"]
+        }
+    },
+    "top-shortcut": {
+        "type": "keybinding",
+        "description": "Shortcut",
+        "default": "<Super>g",
+        "tooltip": "Click and press the keys used to resize the window at the top of the screen"
+    },
+    "top-height": {
+        "type": "spinbutton",
+        "description": "Height",
+        "default": 60,
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "units": "%",
+        "tooltip": "Percentage of the screen height to use when resizing at the top"
+    },
+    "bottom-shortcut": {
+        "type": "keybinding",
+        "description": "Shortcut",
+        "default": "<Super>b",
+        "tooltip": "Click and press the keys used to resize the window at the bottom of the screen"
+    },
+    "bottom-height": {
+        "type": "spinbutton",
+        "description": "Height",
+        "default": 40,
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "units": "%",
+        "tooltip": "Percentage of the screen height to use when resizing at the bottom"
+    }
+}

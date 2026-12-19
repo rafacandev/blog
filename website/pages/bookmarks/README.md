@@ -17,9 +17,19 @@ A simple agents orchestration. Excellent staring point when coding with multiple
 
 
 ## Design
-[Iconoir](https://iconoir.com/) - An open source icons library with 1600+ icons, supporting React, React Native, Flutter, Vue, Figma, and Framer.
+
+[HTML Color Codes](https://htmlcolorcodes.com/color-chart)
+
+[Color Palette](https://coolors.co/)
 
 [Blush - Editable Illustrations](https://blush.design/)
+
+### Icon & Emoji
+[Iconoir](https://iconoir.com/) - An open source icons library with 1600+ icons, supporting React, React Native, Flutter, Vue, Figma, and Framer.
+
+[All SVG Icons](https://allsvgicons.com/search/?q=calendar)
+
+[Emoji Terra](https://emojiterra.com/)
 
 [Remix Icon](https://remixicon.com/)
 
@@ -29,15 +39,8 @@ A simple agents orchestration. Excellent staring point when coding with multiple
 
 [Heroicons - Icons on MIT license](https://heroicons.com/)
 
-[Compart - Unicode Characters](https://www.compart.com/en/unicode)
-
-[Huge list of unicode symbols](https://www.vertex42.com/ExcelTips/unicode-symbols.html)
-
-[HTML Color Codes](https://htmlcolorcodes.com/color-chart)
-
-[Color Palette](https://coolors.co/)
-
 ## Images
+
 [Unsplash - Free Images](https://unsplash.com)
 
 [Shutter Stock - Free Images](https://www.shutterstock.com/explore/royalty-free-images)
@@ -47,10 +50,6 @@ A simple agents orchestration. Excellent staring point when coding with multiple
 ## UI
 
 [daisyUI](https://daisyui.com/) - Tailwind CSS plugin. It provides useful component classes to help you write less code and build faster.
-
-[Heroicons](https://heroicons.com/)
-
-[Zag - UI components powered by Finite State Machines](https://zagjs.com/)
 
 [shadcn - Build your own component library](https://ui.shadcn.com/docs/components/)
 
